@@ -147,7 +147,18 @@
 </head>
 <!--
   EPS Order Manager
-  VERSION: 5
+  VERSION: 7
+  v7 (2026-11-16) - Stock tab prints real blind count sheets instead of
+      window.print()-ing the Stock table with the on-hand numbers already in
+      it. Every width is in inches against a letter page, so what is on
+      screen is what prints -- the old sheet took the window's width, and
+      long names that looked fine on screen wrapped to two lines on paper and
+      pushed every row taller. Two buttons: shop stock (two-up over two
+      pages) and fasteners (their own page, with the SKU, because their names
+      differ only in the last few characters). Six pages became three.
+      Festool sandpaper, the shrouded pulley and raw lumber are off both.
+      Mirrors .claude/scripts/count_pdf.py in eps-os -- change one, change
+      the other. (v6, 2026-10-02, was a first run at this and never shipped.)
   v5 (2026-09-15) - Vendor View status is one control: the pill is the menu.
       The three-piece pill / arrow / correction menu wrapped the word down to
       one letter per line in a 110px column.
@@ -230,7 +241,8 @@
         </select>
         <select class="filter-sel" id="stock-loc" onchange="renderStock()"><option value="">Everywhere</option></select>
         <span class="status-bar" id="stock-status"></span>
-        <button class="btn btn-sm no-print" onclick="window.print()">Print count sheet ↗</button>
+        <button class="btn btn-sm no-print" onclick="printCountSheet('stock')">Print count sheet ↗</button>
+        <button class="btn btn-sm no-print" onclick="printCountSheet('fasteners')">Print fastener sheet ↗</button>
       </div>
       <div id="stock-content"><div class="loading">Loading...</div></div>
     </div>
@@ -1903,6 +1915,314 @@ window.clearCatalog = async () => {
   prev.style.display='block'; prev.className='import-preview ok';
   prev.textContent='Catalog cleared. Ready for fresh import.';
   renderCatalog();
+};
+
+/* ---------------------------------------------------------------------------
+   Count sheets.
+
+   A count sheet is blank on purpose. window.print() on the Stock tab printed
+   the Stock table itself -- on-hand already filled in, plus Committed /
+   Available / Build-up / Order and the row buttons. Hand a counter that sheet
+   and they read 12 and write 12.
+
+   Every width below is in INCHES against a letter page, so what is on screen
+   is what leaves the printer. The sheet this replaced was laid out at whatever
+   width the window happened to be: long names looked fine on screen and wrapped
+   to two lines on paper, pushing every row taller. Nothing here wraps -- a cell
+   that runs long is clipped with an ellipsis, and at these widths no item name
+   or SKU is.
+
+   Mirrors .claude/scripts/count_pdf.py in eps-os, which prints the same paper
+   from that side. Change one, change the other.
+   --------------------------------------------------------------------------- */
+
+// Real text width, in inches. The PDF side measures every string against the
+// font before it draws it; this is the same idea with the browser's own
+// metrics, so the two sheets break in the same places.
+let _csCtx;
+function csWidth(text, font) {
+  _csCtx = _csCtx || document.createElement('canvas').getContext('2d');
+  _csCtx.font = font;
+  return _csCtx.measureText(text).width / 96;   // CSS px -> inches
+}
+const CS_FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+
+const CS = {
+  contentH: 10.15,   // 11in less the 0.4 / 0.45 page margins
+  contentW: 7.7,     // 8.5in less two 0.4 margins
+  gutter: 0.22,
+  rowH: 0.22, subH: 0.185, bandH: 0.225,
+  headH: 1.11,       // the three blocks below, plus a hair of gap
+  hdH: 0.30, whoH: 0.26, ledeH: 0.44,
+  footH: 0.30,
+  colHeadH: 0.15,
+  notesH: 0.58,      // the ruled Notes block at the foot of the stock sheet
+};
+
+const COUNT_CAT_ORDER = ['SUNDRIES', 'HARDWARE', 'LMBR/MLWK/GLASS'];
+const COUNT_FASTENER_SUB = 'fasteners';
+const COUNT_PACK_RE = /\b(case|cases|pack|packs|sleeve|roll|rolls|spool|hank|hanks|bag|can|cans|pair|sheet|sheets|stick|sticks|box|boxes|bucket|gal|gallon|lb|points)\b/i;
+
+// Off the count sheet by Geoff's call. These stay active in the catalog and
+// keep their price history -- they are simply not his to count.
+const COUNT_EXCLUDE_SKUS = new Set(['73046']);              // shrouded pulley
+// Raw lumber is a pile on a rack, not sealed units, and gets eyeballed rather
+// than counted (10/3). Milled parts (parting bead, stops) are NOT lumber.
+const COUNT_EXCLUDE_SUBS = new Set(['Accoya', 'CVG fir', 'Rough fir',
+                                    'Rough white oak', 'S4S', 'Plywood']);
+
+function countExcluded(i) {
+  if (COUNT_EXCLUDE_SKUS.has(i.sku || '')) return true;
+  if (COUNT_EXCLUDE_SUBS.has(i.subcategory || '')) return true;
+  // Festool sandpaper: the rep restocks it. Festool vac bags and HEPA filters
+  // are not sandpaper and stay on the sheet.
+  return i.subcategory === 'abrasives'
+      && (i.name || '').toLowerCase().startsWith('festool');
+}
+
+// What a counted "one" is, off the catalog note. Never a URL, never the
+// purchasing history -- just the clause that tells a counter what to count.
+function countHint(item) {
+  let n = (item.notes || '').trim();
+  if (!n || n.includes('://') || !COUNT_PACK_RE.test(n)) return '';
+  n = n.replace(/^\s*(order|sold as|ea\s*=)\s*/i, '').trim();
+  n = n.split('.')[0].split(',')[0].trim();
+  // The unit prints right beside it, so "pack  pack of 100" spends half the
+  // column saying "pack" twice. Keep the connector: stripping "of" as well
+  // leaves a bare "100", and a lone number is a worse hint than none.
+  const u = (item.unit || '').trim();
+  if (u) {
+    const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    n = n.replace(new RegExp('^' + esc + '\\b\\s*(=|is)?\\s*', 'i'), '').trim();
+  }
+  return n;
+}
+
+function countGroup(items) {
+  const by = {};
+  items.forEach(i => {
+    const c = i.category || '—', s = i.subcategory || '—';
+    ((by[c] = by[c] || {})[s] = by[c][s] || []).push(i);
+  });
+  const cats = Object.keys(by).sort((a, b) => {
+    const ia = COUNT_CAT_ORDER.indexOf(a), ib = COUNT_CAT_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  return cats.map(c => ({
+    cat: c,
+    n: Object.values(by[c]).reduce((t, v) => t + v.length, 0),
+    subs: Object.keys(by[c]).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+      .map(s => ({
+        sub: s,
+        rows: by[c][s].slice().sort((a, b) =>
+          (a.name || '').toLowerCase().localeCompare((b.name || '').toLowerCase())),
+      })),
+  }));
+}
+
+function countFlatten(groups, showCat, rowH) {
+  const flow = [];
+  groups.forEach(g => {
+    if (showCat) flow.push({ kind: 'band', g, h: CS.bandH });
+    g.subs.forEach(s => {
+      flow.push({ kind: 'sub', s, h: CS.subH });
+      s.rows.forEach(it => flow.push({ kind: 'row', it, h: rowH }));
+    });
+  });
+  return flow;
+}
+
+// Greedy pour. A header never ends a column on its own.
+function countPour(flow, colH) {
+  const cols = []; let cur = [], used = 0;
+  flow.forEach((e, i) => {
+    let need = e.h;
+    if (e.kind !== 'row') {
+      let j = i + 1;
+      while (j < flow.length && flow[j].kind !== 'row') { need += flow[j].h; j++; }
+      if (j < flow.length) need += flow[j].h;
+    }
+    if (cur.length && used + need > colH) { cols.push(cur); cur = []; used = 0; }
+    cur.push(e); used += e.h;
+  });
+  if (cur.length) cols.push(cur);
+  return cols;
+}
+
+window.printCountSheet = (which) => {
+  const view = document.getElementById('stock-view').value;
+  let rows = catalog.filter(i => i.active && !countExcluded(i));
+  rows = which === 'fasteners'
+    ? rows.filter(i => i.subcategory === COUNT_FASTENER_SUB)
+    : rows.filter(i => i.subcategory !== COUNT_FASTENER_SUB);
+  if (view === 'short')     rows = rows.filter(i => stockLine(i).short > 0);
+  if (view === 'uncounted') rows = rows.filter(i => stockLine(i).onHand == null);
+  if (!rows.length) { alert('Nothing to count in this view.'); return; }
+
+  const fast = which === 'fasteners';
+  const title = fast ? 'Fastener count' : 'Shop stock count';
+  const ncols = fast ? 1 : 2;
+  const showCat = !fast;
+  const notesBlock = !fast;   // two-up has no room for a per-row Notes cell,
+  const notesCol   = fast;    // so the stock sheet gets a block at the foot
+  const colW = (CS.contentW - CS.gutter * (ncols - 1)) / ncols;
+
+  // Columns, in inches. The item column takes what the write-in boxes leave.
+  const w = fast
+    ? { sku: 0.95, unit: 0.70, full: 0.55, open: 0.75, nts: 2.50 }
+    : { sku: 0,    unit: 0.86, full: 0.42, open: 0.58, nts: 0 };
+  w.item = colW - w.sku - w.unit - w.full - w.open - w.nts;
+
+  const lede = fast
+    ? ['Screws, nails and brads, counted as boxes and packs rather than loose pieces. FULL is how many boxes are still sealed or full — just count them.',
+       'OPEN is the one being dipped into: eyeball it and circle the nearest quarter. Don’t count pieces. An empty bin is Full 0 and nothing circled.',
+       'Didn’t get to it? Leave the whole row blank. Use Notes for a bin that is mixed, mislabelled, or nearly out.']
+    : ['FULL is how many are still sealed or unopened — just count them. OPEN is the one being used out of: eyeball it and circle the nearest quarter.',
+       'Don’t measure, don’t weigh, don’t open anything to check. A roll and a half is Full 1, circle ½. Nothing there at all is Full 0, nothing circled.',
+       'Didn’t get to it? Leave the whole row blank. Anything odd — damaged, wrong size, two open at once — write it in the Notes box at the bottom.'];
+  const scope = view === 'short' ? 'items below build-up'
+              : view === 'uncounted' ? 'items never counted'
+              : (fast ? 'fastener lines' : 'shop items');
+
+  const groups = countGroup(rows);
+  const colH = CS.contentH - CS.headH - CS.footH - CS.colHeadH
+             - (notesBlock ? CS.notesH : 0);
+
+  // Settle the page count at the base row height, then spend whatever height is
+  // left over on the rows -- a taller row is a bigger box to write a number in.
+  let cols = countPour(countFlatten(groups, showCat, CS.rowH), colH);
+  const pages = Math.max(1, Math.ceil(cols.length / ncols));
+  const slots = pages * ncols;
+  let lo = CS.rowH, hi = CS.rowH * 2.2;
+  for (let k = 0; k < 22; k++) {
+    const mid = (lo + hi) / 2;
+    if (countPour(countFlatten(groups, showCat, mid), colH).length <= slots) lo = mid;
+    else hi = mid;
+  }
+  const rowH = lo;
+  const flow = countFlatten(groups, showCat, rowH);
+  // Then even the columns up, so a last page is not two full columns and a
+  // lonely third.
+  lo = flow.reduce((t, e) => t + e.h, 0) / slots; hi = colH;
+  for (let k = 0; k < 26; k++) {
+    const mid = (lo + hi) / 2;
+    if (countPour(flow, mid).length <= slots) hi = mid; else lo = mid;
+  }
+  cols = countPour(flow, hi);
+
+  const cell = (cls, inner, extra) =>
+    `<div class="${cls}"${extra || ''}>${inner}</div>`;
+  const PAD = 0.042;                       // the cell's 1.5pt each side, in inches
+  const drawRow = it => {
+    let hint = countHint(it);
+    if (hint) {
+      const room = w.unit - PAD
+                 - csWidth(String(it.unit || ''), `7pt ${CS_FONT}`) - 0.04;
+      if (csWidth(hint, `6pt ${CS_FONT}`) > room) hint = '';
+    }
+    return `<div class="r" style="height:${rowH}in">`
+      + (fast ? cell('c sku', esc(it.sku)) : '')
+      + cell('c itm', esc(it.name))
+      + cell('c unt', esc(it.unit) + (hint ? ` <i>${esc(hint)}</i>` : ''))
+      + cell('c box', '')
+      + cell('c box qt', '<span>¼</span><span>½</span><span>¾</span>')
+      + (notesCol ? cell('c nts', '') : '')
+      + `</div>`;
+  };
+  const drawCol = (col, x) => {
+    let h = `<div class="col" style="left:${x}in;width:${colW}in">`
+      + `<div class="ch">`
+      + (fast ? cell('c sku', 'SKU') : '')
+      + cell('c itm', 'ITEM') + cell('c unt', 'COUNT IN')
+      + cell('c box', 'FULL') + cell('c box', 'OPEN')
+      + (notesCol ? cell('c nts', 'NOTES') : '')
+      + `</div>`;
+    col.forEach(e => {
+      if (e.kind === 'band')
+        h += `<div class="band" style="height:${e.h}in">${esc(e.g.cat)}<b>${e.g.n}</b></div>`;
+      else if (e.kind === 'sub')
+        h += `<div class="sub" style="height:${e.h}in">${esc(e.s.sub)}</div>`;
+      else h += drawRow(e.it);
+    });
+    return h + '</div>';
+  };
+
+  const today = new Date().toISOString().split('T')[0];
+  let body = '';
+  for (let p = 0; p < pages; p++) {
+    body += `<div class="page">`
+      + `<div class="hd"><h1>${title}</h1><span>EAST PORTLAND SASH</span></div>`
+      + `<div class="who"><span><b>Counted by</b></span><span><b>Date</b></span></div>`
+      + `<p class="lede">${lede.join('<br>')}</p>`;
+    for (let i = 0; i < ncols; i++) {
+      const idx = p * ncols + i;
+      if (idx >= cols.length) break;
+      body += drawCol(cols[idx], i * (colW + CS.gutter));
+    }
+    if (notesBlock) body += `<div class="nbox"><b>NOTES — write the item name first</b>`
+                     + `<i></i><i></i><i></i></div>`;
+    body += `<div class="ft"><span>${rows.length} ${scope} · built ${today}`
+          + ` · hand back to Geoffrey</span>`
+          + `<span>${title} · page ${p + 1} of ${pages}</span></div></div>`;
+  }
+
+  const css = `
+@page { size: letter; margin: 0.4in 0.4in 0.45in; }
+*{box-sizing:border-box} html,body{margin:0;padding:0}
+body{font-family:${CS_FONT};color:#2A2418;
+     background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.page{position:relative;width:${CS.contentW}in;height:${CS.contentH}in;
+      page-break-after:always;break-after:page;overflow:hidden}
+.page:last-child{page-break-after:auto;break-after:auto}
+.hd{display:flex;align-items:baseline;justify-content:space-between;
+    border-bottom:1.4pt solid #A95225;height:${CS.hdH}in}
+.hd h1{font-size:15pt;margin:0;letter-spacing:-.2px}
+.hd span{font-size:8pt;font-weight:700;color:#A95225;letter-spacing:.09em}
+.who{display:flex;gap:26pt;margin:0;font-size:9pt;height:${CS.whoH}in;
+     align-items:flex-end;padding-bottom:3pt}
+.who span{flex:1;border-bottom:.5pt solid #6B5A45;padding-bottom:2pt}
+.who b{font-weight:600;color:#6B5A45}
+.lede{font-size:7.6pt;line-height:1.24;color:#6B5A45;margin:6pt 0 0;
+      height:${CS.ledeH}in;overflow:hidden}
+.col{position:absolute;top:${CS.headH}in}
+.ch{display:flex;font-size:6.2pt;font-weight:700;color:#6B5A45;
+    letter-spacing:.05em;border-bottom:.6pt solid #B6A992;height:${CS.colHeadH}in;
+    align-items:flex-end;padding-bottom:1.5pt}
+.r{display:flex;border-bottom:.5pt solid #E9E1D4}
+.c{display:flex;align-items:center;overflow:hidden;white-space:nowrap;
+   text-overflow:ellipsis;padding:0 1.5pt}
+.sku{width:${w.sku}in;font-size:6.4pt;color:#B6A992;display:block;
+     line-height:${rowH}in}
+.itm{width:${w.item}in;font-size:7.5pt;display:block;line-height:${rowH}in}
+.unt{width:${w.unit}in;font-size:7pt;color:#6B5A45;display:block;line-height:${rowH}in}
+.unt i{font-style:normal;font-size:6pt;color:#B6A992}
+.box{width:${w.full}in;background:#FCF9F3;border-left:.5pt solid #B6A992;
+     justify-content:center}
+.qt{width:${w.open}in;border-left-color:#E9E1D4;justify-content:space-around;
+    font-size:8pt;color:#C9BFAC}
+.nts{width:${w.nts}in;border-left:.5pt solid #E9E1D4}
+.ch .c{background:none;border-left:0;display:flex;align-items:flex-end;
+       line-height:normal}
+.band{background:#E9E1D4;border-left:2.2pt solid #A95225;font-size:8pt;
+      font-weight:700;letter-spacing:.05em;display:flex;align-items:center;
+      justify-content:space-between;padding:0 4pt;margin:0}
+.band b{font-weight:400;font-size:7pt;color:#6B5A45}
+.sub{font-size:7.2pt;font-weight:700;color:#6B5A45;display:flex;
+     align-items:flex-end;padding-bottom:1pt}
+.nbox{position:absolute;left:0;right:0;bottom:${CS.footH}in}
+.nbox b{font-size:6.2pt;color:#6B5A45;letter-spacing:.05em}
+.nbox i{display:block;border-bottom:.5pt solid #E9E1D4;height:11pt}
+.ft{position:absolute;left:0;right:0;bottom:0;display:flex;
+    justify-content:space-between;font-size:6.8pt;color:#B6A992;
+    border-top:.5pt solid #E9E1D4;padding-top:3pt}`;
+
+  const win = window.open('', '_blank');
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">`
+    + `<title>${title} — ${today}</title><style>${css}</style></head>`
+    + `<body>${body}</body></html>`);
+  win.document.close();
+  win.focus();
+  win.print();
 };
 
 window.printPullSheet = (batchId) => {
