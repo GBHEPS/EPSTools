@@ -1,8 +1,14 @@
 <!DOCTYPE html>
 <!--
   EPS Window Component Calculator
-  VERSION: 19
+  VERSION: 20
   Changelog:
+    v20 - Product is one four-way dropdown (Standard Storms, Standard Screens, All-Season
+          Storms, Swapper Storms); the typed Item field is gone. The choice prints in the
+          sheet header and carries its own cope depth and rail adjust (PRODUCT_SPECS).
+          Also folds in the work built 2026-09-04 and parked unshipped: Additional Info is
+          typed into directly on the shop packet, and the admin page's Hangers, Keepers,
+          Feet and Notes columns take text (counts ride on the measurement row).
     v19 - Screen frames / all-season: 1/8" more off the finished rail length (new milling
           profiles, first prototype 2026-12). Storm windows unchanged.
     v18 - Zero/empty clearances = net frame dimensions; c-bar assembly = OG - diversion (default 1/4);
@@ -563,6 +569,43 @@
             font-size: 11px;
             padding-left: 5px;
         }
+
+        /* the value lines are typed into directly on the generated packet */
+        .checklist-item-spread .line-value[contenteditable] {
+            cursor: text;
+        }
+
+        .checklist-item-spread .line-value[contenteditable]:hover {
+            background: #eef3fa;
+        }
+
+        .checklist-item-spread .line-value[contenteditable]:focus {
+            outline: none;
+            background: #fffbe6;
+            border-bottom: 2px solid #4a7ebb;
+        }
+
+        .admin-table td.fill-cell {
+            cursor: text;
+            min-width: 48px;
+        }
+
+        .admin-table td.fill-cell:hover {
+            background: #eef3fa;
+        }
+
+        .admin-table td.fill-cell:focus {
+            outline: none;
+            background: #fffbe6;
+            box-shadow: inset 0 -2px 0 #4a7ebb;
+        }
+
+        .edit-hint {
+            font-weight: 400;
+            font-size: 10px;
+            color: #888;
+            margin-left: 8px;
+        }
         
         @media print {
             body {
@@ -574,6 +617,17 @@
             
             .no-print {
                 display: none !important;
+            }
+
+            .admin-table td.fill-cell {
+                background: none !important;
+                box-shadow: none !important;
+            }
+
+            /* typed values print as plain text on a plain rule */
+            .checklist-item-spread .line-value[contenteditable] {
+                background: none !important;
+                border-bottom: 1px solid #999 !important;
             }
             
             .preview-mode {
@@ -676,15 +730,13 @@
                     <input type="text" id="clientName" placeholder="Client name">
                 </div>
                 <div class="header-field">
-                    <label>Product Type</label>
-                    <select id="productType" onchange="updateProductDefaults()">
-                        <option value="storms">Storm Windows</option>
-                        <option value="screens">Screen Frames</option>
+                    <label>Product</label>
+                    <select id="productType">
+                        <option value="standard-storms">Standard Storms</option>
+                        <option value="standard-screens">Standard Screens</option>
+                        <option value="all-season-storms">All-Season Storms</option>
+                        <option value="swapper-storms">Swapper Storms</option>
                     </select>
-                </div>
-                <div class="header-field">
-                    <label>Item</label>
-                    <input type="text" id="itemType" value="Storms">
                 </div>
                 <div class="header-field">
                     <label>Measurer</label>
@@ -864,7 +916,29 @@
             appId: "1:91969549327:web:6eea1d04d68eb01dabdf7a"
         };
 
-        const APP_VERSION = 19;
+        const APP_VERSION = 20;
+
+        // The product decides what prints at the top of the sheet AND how it mills.
+        // Three of the four share numbers today; they stay separate entries on purpose,
+        // so one can be retuned without touching the others.
+        const PRODUCT_SPECS = {
+            'standard-storms':   { label: 'Standard Storms',   copeDepth: 0.375, railAdjust: 0 },
+            'standard-screens':  { label: 'Standard Screens',  copeDepth: 0.75,  railAdjust: -0.125 },
+            'all-season-storms': { label: 'All-Season Storms', copeDepth: 0.75,  railAdjust: -0.125 },
+            'swapper-storms':    { label: 'Swapper Storms',    copeDepth: 0.75,  railAdjust: -0.125 }
+        };
+        // Projects saved before v20 carry the old two-way type.
+        const LEGACY_PRODUCT_TYPES = { storms: 'standard-storms', screens: 'standard-screens' };
+
+        function normalizeProductType(value) {
+            if (PRODUCT_SPECS[value]) return value;
+            return LEGACY_PRODUCT_TYPES[value] || 'standard-storms';
+        }
+
+        function currentProduct() {
+            const key = normalizeProductType(document.getElementById('productType').value);
+            return { key, ...PRODUCT_SPECS[key] };
+        }
         document.getElementById('appVersionBadge').textContent = 'v' + APP_VERSION;
         
         const fbApp = initializeApp(firebaseConfig);
@@ -928,7 +1002,7 @@
                     row.innerHTML = `
                         <div>
                             <div style="font-weight:600;font-size:13px;">${p.projectInfo?.client || p.id}</div>
-                            <div style="font-size:11px;color:#888;">${p.projectInfo?.productType || ''} &bull; ${p.projectInfo?.date || ''} &bull; saved ${p.savedAt ? new Date(p.savedAt).toLocaleDateString() : 'unknown'}</div>
+                            <div style="font-size:11px;color:#888;">${PRODUCT_SPECS[normalizeProductType(p.projectInfo?.productType)]?.label || ''} &bull; ${p.projectInfo?.date || ''} &bull; saved ${p.savedAt ? new Date(p.savedAt).toLocaleDateString() : 'unknown'}</div>
                         </div>
                         <div style="display:flex;gap:6px;">
                             <button onclick="loadFromCloud('${p.id}')" style="padding:5px 10px;background:#007bff;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:12px;">Load</button>
@@ -971,7 +1045,7 @@
 
         window.saveToCloud = function() {
             const client = document.getElementById('clientName').value.trim();
-            const item = document.getElementById('itemType').value.trim();
+            const item = currentProduct().label;
             const date = document.getElementById('measureDate').value || new Date().toISOString().split('T')[0];
             const suggested = (client || 'Project').replace(/[^a-zA-Z0-9]/g, '_') + '_' + (item || 'Item').replace(/[^a-zA-Z0-9]/g, '_') + '_' + date;
             document.getElementById('saveProjectName').value = suggested;
@@ -1003,8 +1077,8 @@
                 savedAt: new Date().toISOString(),
                 projectInfo: {
                     client: document.getElementById('clientName').value,
-                    productType: document.getElementById('productType').value,
-                    item: document.getElementById('itemType').value,
+                    productType: currentProduct().key,
+                    item: currentProduct().label,
                     measurer: document.getElementById('measurer').value,
                     date: document.getElementById('measureDate').value
                 },
@@ -1192,6 +1266,11 @@
                 <td><input type="text" data-field="sillPitch"></td>
                 <td><input type="text" data-field="casing"></td>
                 <td><input type="text" data-field="notes" class="notes-input"></td>
+                <td class="admin-only-fields" style="display: none;">
+                    <input type="text" data-field="hangers">
+                    <input type="text" data-field="keepers">
+                    <input type="text" data-field="feet">
+                </td>
             `;
             tbody.appendChild(tr);
         }
@@ -1233,34 +1312,23 @@
         function getProjectInfo() {
             return {
                 client: document.getElementById('clientName').value || '',
-                productType: document.getElementById('productType').value || 'storms',
-                item: document.getElementById('itemType').value || 'Storms',
+                productType: currentProduct().key,
+                item: currentProduct().label,
                 measurer: document.getElementById('measurer').value || '',
                 date: document.getElementById('measureDate').value || ''
             };
         }
         
-        function updateProductDefaults() {
-            const productType = document.getElementById('productType').value;
-            const itemField = document.getElementById('itemType');
-            if (productType === 'storms') {
-                itemField.value = 'Storms';
-            } else if (productType === 'screens') {
-                itemField.value = 'Screens';
-            }
-        }
-
-        window.updateProductDefaults = updateProductDefaults;
-        
         function getMeasurements() {
             const rows = document.querySelectorAll('#measurementRows tr');
             const measurements = [];
-            rows.forEach(row => {
+            rows.forEach((row, rowIndex) => {
                 const inputs = row.querySelectorAll('input');
-                const data = {};
+                const data = { rowIndex };
                 inputs.forEach(input => {
                     const field = input.dataset.field;
-                    if (field === 'id' || field === 'notes' || field === 'sillPitch') {
+                    if (field === 'id' || field === 'notes' || field === 'sillPitch'
+                        || field === 'hangers' || field === 'keepers' || field === 'feet') {
                         data[field] = input.value;
                     } else {
                         data[field] = parseFraction(input.value);
@@ -1277,7 +1345,7 @@
         function calculateAll() {
             const params = getParams();
             const measurements = getMeasurements();
-            const productType = document.getElementById('productType').value;
+            const product = currentProduct();
             const results = [];
             let totalGlassSF = 0;
             let totalGlsStopLF = 0;
@@ -1290,16 +1358,8 @@
                 if (widths.length === 0 || heights.length === 0) return;
                 const maxWidth = Math.max(...widths);
                 const maxHeight = Math.max(...heights);
-                let copeDepth, railLengthAdjust;
-                if (productType === 'screens') {
-                    copeDepth = 0.75;
-                    // Screen frames and all-season units: the new milling profiles want the
-                    // finished rail 1/8" shorter than the formula gives (prototype, 2026-12).
-                    railLengthAdjust = -0.125;
-                } else {
-                    copeDepth = 0.375;
-                    railLengthAdjust = 0;
-                }
+                const copeDepth = product.copeDepth;
+                const railLengthAdjust = product.railAdjust;
                 const railFinal = roundTo16th(maxWidth - (2 * (params.stileWidth + 0.25)) + (copeDepth * 2) + 0.375 + railLengthAdjust);
                 const railRough = roughCut(railFinal);
                 const stileFinal = roundTo16th(maxHeight);
@@ -1349,6 +1409,8 @@
                     sillPitch: m.sillPitch,
                     casing: m.casing,
                     notes: m.notes,
+                    rowIndex: m.rowIndex,
+                    hangers: m.hangers, keepers: m.keepers, feet: m.feet,
                     maxWidth, maxHeight,
                     railRough, railFinal,
                     stileRough, stileFinal,
@@ -1387,6 +1449,31 @@
             };
         }
         
+        // Typing in the packet's Additional Info writes straight back to the form
+        // field it came from, so Save to Cloud and Print both see the edit.
+        function syncInfoFromPacket(el) {
+            const key = el.dataset.infoKey;
+            if (!key) return;
+            const field = document.getElementById('info' + key.charAt(0).toUpperCase() + key.slice(1));
+            if (field) field.value = el.textContent.replace(/\s+/g, ' ').trim();
+        }
+
+        // A typed admin-page cell writes back to the measurement row it came from,
+        // found by the row index stamped on the cell when the page was generated.
+        function syncUnitFromPacket(el) {
+            const row = document.querySelectorAll('#measurementRows tr')[Number(el.dataset.rowIndex)];
+            if (!row) return;
+            const input = row.querySelector('input[data-field="' + el.dataset.field + '"]');
+            if (input) input.value = el.textContent.replace(/\s+/g, ' ').trim();
+        }
+
+        // These are single-line values, so paste arrives as flat text.
+        function pasteInfoPlain(event) {
+            event.preventDefault();
+            const text = (event.clipboardData || window.clipboardData).getData('text');
+            document.execCommand('insertText', false, text.replace(/\s+/g, ' ').trim());
+        }
+
         // ============ PAGE GENERATION ============
         function generateOutput() {
             const projectInfo = getProjectInfo();
@@ -1404,6 +1491,9 @@
         }
 
         window.generateOutput = generateOutput;
+        window.syncInfoFromPacket = syncInfoFromPacket;
+        window.syncUnitFromPacket = syncUnitFromPacket;
+        window.pasteInfoPlain = pasteInfoPlain;
         
         function generateShopPacket(info, params, results, totals, additionalInfo) {
             let rawDataRows = results.map(r => `
@@ -1598,12 +1688,18 @@
                         </table>
                     </div>
                     <div class="additional-info-section">
-                        <h3>Additional Info</h3>
+                        <h3>Additional Info<span class="edit-hint no-print">click a value to edit</span></h3>
                         <div class="checklist-spread">
                             ${checklistItems.map(item => `
                                 <div class="checklist-item-spread">
                                     <label>${item.label}</label>
-                                    <span class="line-value">${additionalInfo[item.key] || ''}</span>
+                                    <span class="line-value" contenteditable="true" spellcheck="false"
+                                          data-info-key="${item.key}"
+                                          title="Click to edit. Saves with the project."
+                                          oninput="syncInfoFromPacket(this)"
+                                          onblur="syncInfoFromPacket(this)"
+                                          onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
+                                          onpaste="pasteInfoPlain(event)">${additionalInfo[item.key] || ''}</span>
                                 </div>
                             `).join('')}
                         </div>
@@ -1619,8 +1715,26 @@
                     <td>${toFraction(r.targetWidth)}</td>
                     <td>${toFraction(r.targetHeight)}</td>
                     <td>${r.hasCbar ? 'Yes' : 'No'}</td>
-                    <td></td><td></td><td></td>
-                    <td class="notes-col">${r.notes || ''}</td>
+                    <td class="fill-cell" contenteditable="true" spellcheck="false"
+                        data-row-index="${r.rowIndex}" data-field="hangers"
+                        oninput="syncUnitFromPacket(this)" onblur="syncUnitFromPacket(this)"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
+                        onpaste="pasteInfoPlain(event)">${r.hangers || ''}</td>
+                    <td class="fill-cell" contenteditable="true" spellcheck="false"
+                        data-row-index="${r.rowIndex}" data-field="keepers"
+                        oninput="syncUnitFromPacket(this)" onblur="syncUnitFromPacket(this)"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
+                        onpaste="pasteInfoPlain(event)">${r.keepers || ''}</td>
+                    <td class="fill-cell" contenteditable="true" spellcheck="false"
+                        data-row-index="${r.rowIndex}" data-field="feet"
+                        oninput="syncUnitFromPacket(this)" onblur="syncUnitFromPacket(this)"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
+                        onpaste="pasteInfoPlain(event)">${r.feet || ''}</td>
+                    <td class="notes-col fill-cell" contenteditable="true" spellcheck="false"
+                        data-row-index="${r.rowIndex}" data-field="notes"
+                        oninput="syncUnitFromPacket(this)" onblur="syncUnitFromPacket(this)"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
+                        onpaste="pasteInfoPlain(event)">${r.notes || ''}</td>
                 </tr>
             `).join('');
             
@@ -1745,8 +1859,7 @@
         function populateFromProject(data) {
             if (data.projectInfo) {
                 document.getElementById('clientName').value = data.projectInfo.client || '';
-                document.getElementById('productType').value = data.projectInfo.productType || 'storms';
-                document.getElementById('itemType').value = data.projectInfo.item || 'Storms';
+                document.getElementById('productType').value = normalizeProductType(data.projectInfo.productType);
                 document.getElementById('measurer').value = data.projectInfo.measurer || '';
                 document.getElementById('measureDate').value = data.projectInfo.date || '';
             }
