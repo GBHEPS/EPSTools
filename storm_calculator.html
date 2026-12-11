@@ -1,8 +1,10 @@
 <!DOCTYPE html>
 <!--
   EPS Window Component Calculator
-  VERSION: 18
+  VERSION: 19
   Changelog:
+    v19 - Screen frames / all-season: 1/8" more off the finished rail length (new milling
+          profiles, first prototype 2026-12). Storm windows unchanged.
     v18 - Zero/empty clearances = net frame dimensions; c-bar assembly = OG - diversion (default 1/4);
           mort = OG + 3/4 fixed; cloud save names include item (fixes storms/screens overwrite)
     v17 - Firebase Project Library, Save to Cloud
@@ -862,7 +864,7 @@
             appId: "1:91969549327:web:6eea1d04d68eb01dabdf7a"
         };
 
-        const APP_VERSION = 18;
+        const APP_VERSION = 19;
         document.getElementById('appVersionBadge').textContent = 'v' + APP_VERSION;
         
         const fbApp = initializeApp(firebaseConfig);
@@ -1288,13 +1290,17 @@
                 if (widths.length === 0 || heights.length === 0) return;
                 const maxWidth = Math.max(...widths);
                 const maxHeight = Math.max(...heights);
-                let copeDepth;
+                let copeDepth, railLengthAdjust;
                 if (productType === 'screens') {
                     copeDepth = 0.75;
+                    // Screen frames and all-season units: the new milling profiles want the
+                    // finished rail 1/8" shorter than the formula gives (prototype, 2026-12).
+                    railLengthAdjust = -0.125;
                 } else {
                     copeDepth = 0.375;
+                    railLengthAdjust = 0;
                 }
-                const railFinal = roundTo16th(maxWidth - (2 * (params.stileWidth + 0.25)) + (copeDepth * 2) + 0.375);
+                const railFinal = roundTo16th(maxWidth - (2 * (params.stileWidth + 0.25)) + (copeDepth * 2) + 0.375 + railLengthAdjust);
                 const railRough = roughCut(railFinal);
                 const stileFinal = roundTo16th(maxHeight);
                 const stileRough = roughCut(stileFinal);
